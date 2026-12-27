@@ -1,0 +1,102 @@
+import csv
+import io
+from datetime import datetime, timezone
+
+from fastapi.testclient import TestClient
+
+import main
+import monitor
+
+
+def test_index_and_static_assets():
+    # No `with`: the lifespan (background collector) is not started.
+    client = TestClient(main.app)
+
+    r = client.get("/")
+    assert r.status_code == 200
+    assert f'<link rel="stylesheet" href="{main.THEME_URL}">' in r.text
+    assert 'rel="icon" href="/static/favicon.svg"' in r.text
+    assert "Virgin" not in r.text
+    assert "UniFi" not in r.text
+
+    css = client.get("/static/theme.css")
+    assert css.status_code == 200 and "Inter-latin.woff2" in css.text
+
+    font = client.get("/static/fonts/Inter-latin.woff2")
+    assert font.status_code == 200
+    assert font.headers["content-type"] == "font/woff2"
+    assert font.content[:4] == b"wOF2"
+
+    icon = client.get("/static/favicon.svg")
+    assert icon.status_code == 200
+    assert icon.headers["content-type"].startswith("image/svg+xml")
+
+
+def test_healthz(monkeypatch):
+    monkeypatch.setattr(main, "APP_VERSION", "2026.12.27 · abc1234")
+    r = TestClient(main.app).get("/healthz")
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "version": "2026.12.27 · abc1234"}
+
+
+def test_api_endpoints_empty_db(monkeypatch):
+    monkeypatch.setenv("TZ", "Europe/London")
+    monkeypatch.setenv("GATEWAY_HOST", "192.168.1.1")
+    monkeypatch.setenv("GATEWAY_LABEL", "Router")
+    client = TestClient(main.app)
+
+    summary = client.get("/api/summary?range=day").json()
+    assert summary["current"] is None
+    assert summary["timezone"] == "Europe/London"
+    assert summary["config"] == {
+        "interval": 10,
+        "slow_ms": 150.0,
+        "gateway_configured": True,
+        "gateway_label": "Router",
+        "modem_configured": False,
+        "modem_label": "Modem",
+    }
+
+    assert client.get("/api/series?range=hour").json()["points"] == []
+    assert client.get("/api/patterns?range=week").json()["daily"] == []
+    assert client.get("/api/outages?range=day").json() == {"outages": [], "gaps": []}
+    assert client.get("/api/summary?from=bad-date").status_code == 400
+
+
+def test_outages_csv_respects_modem_config_and_timezone(monkeypatch):
+    monkeypatch.setenv("TZ", "Europe/London")
+    # 2026-07-10 12:00:00 UTC = 13:00:00 BST (Europe/London)
+    t0 = datetime(2026, 7, 10, 12, 0, 0, tzinfo=timezone.utc).timestamp()
+
+    store = monitor.Store()
+    try:
+        store.record({
+            "ts": t0, "state": "down", "gateway_ok": True, "hub_ok": None,
+            "ok_count": 0, "total": 4, "latency_ms": None, "max_ms": None,
+            "targets": {},
+        }, 10)
+        store.record({
+            "ts": t0 + 30, "state": "up", "gateway_ok": True, "hub_ok": None,
+            "ok_count": 4, "total": 4, "latency_ms": 12.0, "max_ms": 15.0,
+            "targets": {},
+        }, 10)
+    finally:
+        store.close()
+
+    client = TestClient(main.app)
+
+    # Without MODEM_HOST configured, modem_down column is blank instead of "no".
+    resp = client.get("/api/outages.csv?from=2026-07-10&to=2026-07-10")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/csv")
+    rows = list(csv.reader(io.StringIO(resp.text)))
+    assert rows[0] == ["type", "start_local", "end_local", "duration_seconds",
+                       "modem_down", "notes"]
+    assert rows[1] == ["ISP", "2026-07-10 13:00:00", "2026-07-10 13:00:30",
+                       "30", "", ""]
+
+    # With MODEM_HOST configured, modem_down reports "no" since hub_down=0.
+    monkeypatch.setenv("MODEM_HOST", "192.168.100.1")
+    resp2 = client.get("/api/outages.csv?from=2026-07-10&to=2026-07-10")
+    rows2 = list(csv.reader(io.StringIO(resp2.text)))
+    assert rows2[1][4] == "no"

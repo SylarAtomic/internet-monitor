@@ -1,0 +1,29 @@
+# Optional configuration file for Internet Monitor.
+# Mount as /app/config.yml:ro in docker-compose.yml if you want to customise
+# probe targets. For basic settings (timezone, gateway, modem, interval),
+# environment variables in docker-compose.yml are enough — you don't need this
+# file at all.
+#
+# Environment variables always take precedence over values in this file.
+
+enabled: true
+interval: 10           # seconds between probes (minimum 5)
+timeout: 2.0           # seconds before a probe counts as failed
+slow_ms: 150           # median latency above this marks a tick degraded
+timezone: UTC          # IANA timezone (e.g. Europe/London, America/New_York)
+
+# Optional local devices for 3-layer diagnosis:
+# gateway: 192.168.1.1
+# gateway_label: Router
+# modem: 192.168.100.1
+# modem_label: Modem
+
+# Public targets probed on every tick.
+# TLS targets verify the remote certificate for `tls_name` (so a captive portal
+# or offline modem intercepting traffic fails). DNS targets verify a public
+# IPv4 A record comes back.
+targets:
+  - {name: Cloudflare, host: 1.1.1.1, port: 443, tls_name: one.one.one.one}
+  - {name: Google, host: 8.8.8.8, port: 443, tls_name: dns.google}
+  - {name: Quad9, host: 9.9.9.9, port: 443, tls_name: dns.quad9.net}
+  - {name: DNS lookup, kind: dns, host: 1.1.1.1, query: www.google.com}
