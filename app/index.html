@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Internet Monitor</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/static/fonts/Inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/theme.css">
+<!--
+  Everything is drawn locally (inline SVG, self-hosted font, no CDN) on purpose:
+  this page has to work while the internet is down, which is exactly when it
+  gets opened.
+-->
+<style>
+  :root {
+    --page: var(--bg-canvas); --surface: var(--bg-surface);
+    --border: var(--border-strong); --rule: var(--border-subtle);
+    --text: var(--text-primary); --text-2: var(--text-secondary); --text-3: var(--text-muted);
+    --link: var(--accent-text);
+    --up: var(--ok); --degraded: var(--warn); --down: var(--err);
+    --lan: #a77bf0; --nodata: #2d343e;
+    --s1: #3987e5; --s2: #d95926;
+  }
+  .brand {
+    width: 28px; height: 28px; border-radius: 7px; flex: none;
+    background: var(--accent-soft); border: 1px solid var(--accent-border);
+    display: inline-flex; align-items: center; justify-content: center;
+    color: var(--accent-text);
+  }
+  .content { padding: 16px 20px 24px; max-width: 1400px; width: 100%; margin: 0 auto; }
+  @media (max-width: 760px) { .content { padding: 12px; } }
+
+  .controls { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center;
+    margin-bottom: 1.25rem; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px;
+    overflow: hidden; }
+  .seg button { background: var(--surface); color: var(--text-2); border: 0;
+    border-right: 1px solid var(--border); padding: .35rem .75rem; font: inherit;
+    font-size: .82rem; cursor: pointer; }
+  .seg button:last-child { border-right: 0; }
+  .seg button.on { background: var(--accent-soft); color: var(--accent-text); }
+  .custom { display: inline-flex; gap: .35rem; align-items: center; font-size: .8rem;
+    color: var(--text-2); flex-wrap: wrap; }
+  input[type=date], .btn { background: var(--surface); color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px; padding: .3rem .5rem;
+    font: inherit; font-size: .8rem; }
+  .btn { cursor: pointer; text-decoration: none; display: inline-block; }
+  .btn:hover { border-color: var(--text-3); }
+  .spacer { flex: 1; }
+
+  .banner { display: flex; align-items: center; gap: .8rem; padding: .9rem 1.1rem;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    margin-bottom: 1rem; flex-wrap: wrap; }
+  .banner .big { font-size: 1.15rem; font-weight: 700; }
+  .banner .meta { color: var(--text-2); font-size: .8rem; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; flex: none; }
+
+  .tiles { display: grid; gap: .75rem; margin-bottom: 1rem;
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
+  .tile { background: var(--surface); border: 1px solid var(--rule);
+    border-radius: 8px; padding: .75rem .9rem; }
+  .tile .k { color: var(--text-2); font-size: 12.5px; }
+  .tile .v { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; margin-top: .1rem;
+    font-variant-numeric: tabular-nums; }
+  .tile .n { color: var(--text-3); font-size: .72rem; }
+
+  .card { background: var(--surface); border: 1px solid var(--rule);
+    border-radius: 8px; padding: .9rem 1.1rem 1rem; margin-bottom: 1rem; }
+  .card h2 { font-size: 14px; font-weight: 600; letter-spacing: -0.01em;
+    color: var(--text); margin: 0 0 .2rem; }
+  .card .desc { color: var(--text-3); font-size: .75rem; margin-bottom: .6rem; }
+  .row2 { display: grid; gap: 1rem; grid-template-columns: 1fr 1fr; }
+  @media (max-width: 1000px) { .row2 { grid-template-columns: 1fr; } }
+  .row2 .card { margin-bottom: 0; }
+  .row2 { margin-bottom: 1rem; }
+
+  .legend { display: flex; flex-wrap: wrap; gap: .9rem; font-size: .75rem;
+    color: var(--text-2); margin-top: .5rem; }
+  .legend span { display: inline-flex; align-items: center; gap: .35rem; }
+  .sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+  .sw.line { height: 2px; width: 14px; border-radius: 1px; }
+
+  svg { display: block; width: 100%; overflow: visible; }
+  svg text { fill: var(--text-3); font: 11px var(--font-sans); font-variant-numeric: tabular-nums; }
+  .grid line { stroke: var(--rule); }
+  .empty { color: var(--text-3); font-size: .85rem; padding: 1rem 0; }
+
+  table { width: 100%; min-width: 720px; border-collapse: collapse; font-size: .82rem; }
+  td:nth-child(2), td:nth-child(3) { white-space: nowrap; }
+  th { text-align: left; color: var(--text-2); font-weight: 600; font-size: .72rem;
+    text-transform: uppercase; letter-spacing: .05em; padding: .4rem .5rem;
+    border-bottom: 1px solid var(--border); white-space: nowrap; }
+  td { padding: .4rem .5rem; border-bottom: 1px solid var(--rule);
+    vertical-align: top; }
+  td.num { text-align: right; white-space: nowrap; }
+  .tag { font-size: .68rem; font-weight: 700; padding: 1px 7px; border-radius: 999px;
+    color: var(--bg-canvas); white-space: nowrap; }
+  .muted { color: var(--text-3); }
+  .scroll { overflow-x: auto; max-height: 520px; overflow-y: auto; }
+  .filters { display: flex; gap: .8rem; font-size: .78rem; color: var(--text-2);
+    margin-bottom: .5rem; flex-wrap: wrap; }
+
+  #tip { position: fixed; pointer-events: none; z-index: 10; display: none;
+    background: var(--bg-surface-2); border: 1px solid var(--border); border-radius: 6px;
+    padding: .45rem .6rem; font-size: .75rem; line-height: 1.45;
+    box-shadow: 0 4px 14px #0008; max-width: 280px; }
+  #tip b { color: var(--text); }
+  #tip .l { color: var(--text-2); }
+  footer { margin-top: 2rem; color: var(--text-muted); font-size: .75rem; }
+</style>
+</head>
+<body>
+<div class="workspace">
+<header class="topbar">
+  <span class="brand" aria-hidden="true">
+    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="10" cy="10" r="7"/><ellipse cx="10" cy="10" rx="3.1" ry="7"/>
+      <path d="M3.4 7.7h13.2M3.4 12.3h13.2"/>
+    </svg>
+  </span>
+  <h1>Internet Monitor</h1><span class="topbar-sep" aria-hidden="true"></span>
+  <span class="topbar-meta">connection history</span>
+  <div class="topbar-right"><span id="refresh-note"></span></div>
+</header>
+<main class="content">
+
+<div class="controls">
+  <div class="seg" id="ranges">
+    <button data-r="hour">Hour</button><button data-r="day">Day</button><button
+      data-r="week">Week</button><button data-r="month">Month</button><button
+      data-r="year">Year</button><button data-r="all">All</button>
+  </div>
+  <form class="custom" id="custom">
+    <input type="date" id="from" aria-label="From date"> to
+    <input type="date" id="to" aria-label="To date">
+    <button class="btn" type="submit">Apply</button>
+  </form>
+  <span class="spacer"></span>
+  <a class="btn" id="csv" href="#">Export outages CSV</a>
+</div>
+
+<div class="banner" id="banner"><span class="muted">Loading…</span></div>
+<div class="tiles" id="tiles"></div>
+
+<div class="card">
+  <h2>Connection timeline</h2>
+  <div class="desc" id="timeline-desc"></div>
+  <div id="timeline"></div>
+  <div class="legend">
+    <span><i class="sw" style="background:var(--up)"></i>Up</span>
+    <span><i class="sw" style="background:var(--degraded)"></i>Degraded (≥10% of the segment slow or partly failing)</span>
+    <span><i class="sw" style="background:var(--down)"></i>Down — ISP</span>
+    <span><i class="sw" style="background:var(--lan)"></i>Down — home network</span>
+    <span><i class="sw" style="background:var(--nodata)"></i>No data (monitor off)</span>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Latency</h2>
+  <div class="desc">TCP handshake time to the public targets, in milliseconds.</div>
+  <div id="latency"></div>
+  <div class="legend">
+    <span><i class="sw line" style="background:var(--s1)"></i>Average</span>
+    <span><i class="sw line" style="background:var(--s2)"></i>Peak</span>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Packet loss</h2>
+  <div class="desc">Share of probes that got no answer.</div>
+  <div id="loss"></div>
+</div>
+
+<div class="row2">
+  <div class="card">
+    <h2>When does it drop?</h2>
+    <div class="desc">ISP downtime by hour of day and weekday, local time,
+      summed over the selected range. Darker = less, brighter = more.</div>
+    <div id="heatmap"></div>
+  </div>
+  <div class="card">
+    <h2>Downtime per day</h2>
+    <div class="desc">Minutes of ISP downtime each day.</div>
+    <div id="daily"></div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Outage log</h2>
+  <div class="filters">
+    <label><input type="checkbox" id="f-isp" checked> ISP</label>
+    <label><input type="checkbox" id="f-lan" checked> Home network</label>
+    <label><input type="checkbox" id="f-short" checked> Include drops under 30s</label>
+    <label><input type="checkbox" id="f-gaps"> Show monitor-off periods</label>
+  </div>
+  <div class="scroll" id="outages"></div>
+</div>
+
+<footer><span id="footer-copy"></span><!--BUILD--></footer>
+
+</main>
+</div>
+<div id="tip"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+const COLORS = { up: "var(--up)", degraded: "var(--degraded)", down: "var(--down)",
+  lan_down: "var(--lan)", nodata: "var(--nodata)" };
+const LABELS = { up: "Up", degraded: "Degraded", down: "Down (ISP)",
+  lan_down: "Down (home network)", nodata: "No data", unknown: "Monitor not reporting" };
+
+let TZ = "UTC";
+let CFG = {
+  interval: 10,
+  gateway_configured: false,
+  gateway_label: "Gateway",
+  modem_configured: false,
+  modem_label: "Modem",
+};
+let state = { range: "day", from: null, to: null };
+let data = null;
+let timer = null;
+
+// ---------- formatting ----------------------------------------------------
+function fmtDur(s) {
+  if (s == null) return "—";
+  s = Math.round(s);
+  if (s < 60) return s + "s";
+  if (s < 3600) return Math.floor(s / 60) + "m" + (s % 60 ? " " + (s % 60) + "s" : "");
+  if (s < 86400) return Math.floor(s / 3600) + "h " + Math.floor(s % 3600 / 60) + "m";
+  return Math.floor(s / 86400) + "d " + Math.floor(s % 86400 / 3600) + "h";
+}
+const dtf = (opts) => new Intl.DateTimeFormat(undefined, { timeZone: TZ, ...opts });
+function fmtTime(ts, withSec) {
+  return dtf({ weekday: "short", day: "numeric", month: "short", hour: "2-digit",
+    minute: "2-digit", ...(withSec ? { second: "2-digit" } : {}) }).format(ts * 1000);
+}
+function fmtAxis(ts, span) {
+  if (span <= 2 * 86400) return dtf({ hour: "2-digit", minute: "2-digit" }).format(ts * 1000);
+  if (span <= 60 * 86400) return dtf({ day: "numeric", month: "short" }).format(ts * 1000);
+  return dtf({ month: "short", year: "2-digit" }).format(ts * 1000);
+}
+const pct = (v, d = 2) => v == null ? "—" : v.toFixed(d) + "%";
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+// ---------- tooltip -------------------------------------------------------
+const tip = $("tip");
+function showTip(ev, html) {
+  tip.innerHTML = html;
+  tip.style.display = "block";
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  let x = ev.clientX + 14, y = ev.clientY + 14;
+  if (x + w > innerWidth - 8) x = ev.clientX - w - 14;
+  if (y + h > innerHeight - 8) y = ev.clientY - h - 14;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+const hideTip = () => { tip.style.display = "none"; };
+
+function el(name, attrs, parent) {
+  const e = document.createElementNS(NS, name);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+
+// ---------- range handling ------------------------------------------------
+function query() {
+  if (state.from) return "from=" + state.from + (state.to ? "&to=" + state.to : "");
+  return "range=" + state.range;
+}
+function syncControls() {
+  for (const b of $("ranges").children)
+    b.classList.toggle("on", !state.from && b.dataset.r === state.range);
+  $("from").value = state.from || "";
+  $("to").value = state.to || "";
+  $("csv").href = "/api/outages.csv?" + query();
+  history.replaceState(null, "", "?" + query());
+}
+$("ranges").addEventListener("click", (e) => {
+  const r = e.target.dataset && e.target.dataset.r;
+  if (!r) return;
+  state = { range: r, from: null, to: null };
+  load();
+});
+$("custom").addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (!$("from").value) return;
+  state = { range: null, from: $("from").value, to: $("to").value || null };
+  load();
+});
+for (const id of ["f-isp", "f-lan", "f-short", "f-gaps"])
+  $(id).addEventListener("change", () => data && renderOutages());
+
+// ---------- load ----------------------------------------------------------
+async function getJSON(path) {
+  const r = await fetch(path + "?" + query());
+  if (!r.ok) throw new Error(path + " → HTTP " + r.status);
+  return r.json();
+}
+let loadSeq = 0;
+async function load() {
+  syncControls();
+  clearTimeout(timer);
+  // A refresh still in flight when the range changes must not overwrite the
+  // newer range's charts when it lands late.
+  const seq = ++loadSeq;
+  try {
+    const [summary, series, patterns, outages] = await Promise.all([
+      getJSON("/api/summary"), getJSON("/api/series"),
+      getJSON("/api/patterns"), getJSON("/api/outages")]);
+    if (seq !== loadSeq) return;
+    TZ = summary.timezone || TZ;
+    if (summary.config) CFG = { ...CFG, ...summary.config };
+    data = { summary, series, patterns, outages };
+    render();
+  } catch (err) {
+    if (seq !== loadSeq) return;
+    $("banner").innerHTML = '<span class="dot" style="background:var(--down)"></span>' +
+      '<span>Could not load data: ' + esc(err.message) + "</span>";
+  }
+  // Presets roll forward with the clock; a fixed date range doesn't need to.
+  if (!state.from) {
+    timer = setTimeout(load, 15000);
+    $("refresh-note").textContent = "Refreshes every 15s";
+  } else {
+    $("refresh-note").textContent = "";
+  }
+}
+
+function render() {
+  renderFooter();
+  renderBanner(); renderTiles(); renderTimeline(); renderLatency(); renderLoss();
+  renderHeatmap(); renderDaily(); renderOutages();
+}
+
+function renderFooter() {
+  const parts = [];
+  if (CFG.gateway_configured) parts.push(CFG.gateway_label);
+  if (CFG.modem_configured) parts.push(CFG.modem_label);
+  parts.push("public hosts (TLS + DNS)");
+  $("footer-copy").textContent =
+    `Probes every ${CFG.interval}s: ${parts.join(", ")}. Data is kept indefinitely. Times shown in ${TZ}.`;
+}
+
+// ---------- banner & tiles ------------------------------------------------
+function renderBanner() {
+  const c = data.summary.current;
+  if (!c) {
+    $("banner").innerHTML = '<span class="dot" style="background:var(--nodata)"></span>' +
+      `<span>No data yet — the first probe lands within ${esc(CFG.interval)} seconds.</span>`;
+    return;
+  }
+  const st = c.state;
+  const color = st === "unknown" ? "var(--text-3)" : COLORS[st];
+  const now = Date.now() / 1000;
+  const headline = {
+    up: "Online", degraded: "Online — degraded", down: "OFFLINE — no route to the internet",
+    lan_down: `OFFLINE — home network (${CFG.gateway_label} not answering)`,
+    unknown: "Monitor not reporting",
+  }[st];
+  const bits = [];
+  if (st !== "unknown") bits.push((st === "down" || st === "lan_down" ? "for " : "no outage for ") +
+    fmtDur(Math.max(0, now - c.since)));
+  if (c.latency_ms != null) bits.push(c.latency_ms + " ms");
+  bits.push(c.ok_count + "/" + c.total + " targets");
+  if (c.gateway_ok != null) bits.push(CFG.gateway_label + " " + (c.gateway_ok ? "✓" : "✗"));
+  if (c.hub_ok != null) bits.push(CFG.modem_label + " " + (c.hub_ok ? "✓" : "✗"));
+  bits.push("checked " + fmtDur(Math.max(0, now - c.checked_at)) + " ago");
+  $("banner").innerHTML = `<span class="dot" style="background:${color}"></span>
+    <span class="big">${esc(headline)}</span>
+    <span class="meta">${esc(bits.join(" · "))}</span>`;
+}
+
+function renderTiles() {
+  const s = data.summary;
+  const tiles = [
+    ["ISP uptime", pct(s.uptime_pct, 3), "excludes home-network faults & no-data"],
+    ["Outages", s.outages, s.lan_outages ? s.lan_outages + " more on home network" : "ISP-side"],
+    ["Downtime", fmtDur(s.downtime_s), "ISP-side, in range"],
+    ["Longest", fmtDur(s.longest_s), "single ISP outage"],
+    ["Avg latency", s.latency_avg_ms == null ? "—" : s.latency_avg_ms.toFixed(1) + " ms",
+      s.latency_max_ms == null ? "" : "peak " + Math.round(s.latency_max_ms) + " ms"],
+    ["Packet loss", pct(s.loss_pct), "probes unanswered"],
+    ["Data coverage", pct(s.coverage_pct, 1),
+      s.seconds.no_data > 60 ? fmtDur(s.seconds.no_data) + " monitor off" : "monitor ran throughout"],
+  ];
+  $("tiles").innerHTML = tiles.map(([k, v, n]) =>
+    `<div class="tile"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div>` +
+    `<div class="n">${esc(n)}</div></div>`).join("");
+}
+
+// ---------- charts --------------------------------------------------------
+// Shared x geometry: every time chart uses the same left/right margins so the
+// timeline, latency and loss charts line up vertically.
+const M = { l: 44, r: 10 };
+function frame(id, h) {
+  const box = $(id);
+  box.innerHTML = "";
+  const W = Math.max(box.clientWidth, 280);
+  const svg = el("svg", { viewBox: `0 0 ${W} ${h}`, height: h, role: "img" }, box);
+  const { from, to } = data.series;
+  const x = (t) => M.l + (t - from) / (to - from) * (W - M.l - M.r);
+  return { svg, W, x, from, to };
+}
+function bucketState(p) {
+  if (!p) return "nodata";
+  if (p.down > 0) return "down";
+  if (p.lan_down > 0) return "lan_down";
+  // One failed probe out of hundreds isn't worth painting a segment amber —
+  // that would bury the real outages. Down always shows, however short.
+  const covered = p.up + p.degraded;
+  if (covered && p.degraded / covered >= 0.1) return "degraded";
+  if (p.up > 0) return "up";
+  return "nodata";
+}
+// Day buckets are 23 or 25 hours across a clock change, so a bucket runs from
+// its own start to the next one's rather than assuming a fixed width.
+const contiguous = (prevT, t, b) => t - prevT <= b + (b > 3600 ? 3600 : 0);
+function buckets() {
+  const { bucket_s: b, points } = data.series;
+  return points.map((p, i) => {
+    const next = points[i + 1];
+    return { t: p.t, end: next && contiguous(p.t, next.t, b) ? next.t : p.t + b, p };
+  });
+}
+function pointAt(t) {
+  for (const s of buckets()) if (t >= s.t && t < s.end) return s;
+  return null;
+}
+function timeAxis(f, y) {
+  const ticks = Math.max(2, Math.min(6, Math.floor((f.W - M.l) / 120)));
+  const g = el("g", {}, f.svg);
+  const span = f.to - f.from;
+  for (let i = 0; i <= ticks; i++) {
+    const t = f.from + span * i / ticks;
+    const tx = el("text", { x: f.x(t), y, "text-anchor": i === 0 ? "start" : i === ticks ? "end" : "middle" }, g);
+    tx.textContent = fmtAxis(t, span);
+  }
+}
+function stateTip(t, b, p) {
+  let h = `<b>${esc(fmtTime(t))}</b> → ${esc(fmtTime(t + b))}<br>`;
+  if (!p) return h + '<span class="l">No data — monitor wasn\'t running</span>';
+  const covered = p.up + p.degraded + p.down + p.lan_down;
+  for (const k of ["up", "degraded", "down", "lan_down"])
+    if (p[k] > 0) h += `<span class="l">${LABELS[k]}:</span> ${fmtDur(p[k])}<br>`;
+  if (b - covered > b * 0.25) h += `<span class="l">No data:</span> ${fmtDur(b - covered)}<br>`;
+  if (p.latency_avg != null) h += `<span class="l">Latency:</span> ${p.latency_avg} ms avg`;
+  return h;
+}
+
+function renderTimeline() {
+  const { bucket_s: b } = data.series;
+  $("timeline-desc").textContent = "Each segment is " + fmtDur(b) +
+    ". Any outage in a segment turns it red, however short. Hover for the breakdown.";
+  const f = frame("timeline", 54);
+  const H = 30;
+  // Background = no data: anywhere without a bucket, the monitor wasn't running.
+  const bg = el("rect", { x: M.l, y: 0, width: f.W - M.l - M.r, height: H, rx: 4, fill: COLORS.nodata }, f.svg);
+  bg.addEventListener("mousemove", (ev) => showTip(ev, '<span class="l">No data — monitor wasn\'t running</span>'));
+  bg.addEventListener("mouseleave", hideTip);
+  for (const { t, end, p } of buckets()) {
+    const x0 = Math.max(f.x(t), M.l), x1 = Math.min(f.x(end), f.W - M.r);
+    const r = el("rect", { x: x0, y: 0, width: Math.max(x1 - x0, 1), height: H,
+      fill: COLORS[bucketState(p)] }, f.svg);
+    r.addEventListener("mousemove", (ev) => showTip(ev, stateTip(t, end - t, p)));
+    r.addEventListener("mouseleave", hideTip);
+  }
+  timeAxis(f, H + 18);
+}
+
+function lineChart(id, h, series, yLabel, yMaxMin) {
+  const f = frame(id, h);
+  const top = 8, bot = h - 24;
+  const pts = data.series.points;
+  if (!pts.length) { $(id).innerHTML = '<div class="empty">No data in this range yet.</div>'; return; }
+  let ymax = yMaxMin;
+  for (const s of series) for (const p of pts) if (p[s.key] != null) ymax = Math.max(ymax, p[s.key]);
+  ymax = niceMax(ymax);
+  const y = (v) => bot - v / ymax * (bot - top);
+  const grid = el("g", { class: "grid" }, f.svg);
+  const n = divisions(ymax);
+  for (let i = 0; i <= n; i++) {
+    const v = ymax * i / n;
+    el("line", { x1: M.l, x2: f.W - M.r, y1: y(v), y2: y(v) }, grid);
+    const tx = el("text", { x: M.l - 6, y: y(v) + 4, "text-anchor": "end" }, f.svg);
+    tx.textContent = +v.toFixed(1) + (i === n ? yLabel : "");
+  }
+  const b = data.series.bucket_s;
+  for (const s of series) {
+    // Break the line wherever a bucket is missing or has no value.
+    let d = "", prevT = null;
+    for (const p of pts) {
+      if (p[s.key] == null) { prevT = null; continue; }
+      const cx = f.x(p.t + b / 2);
+      d += (prevT !== null && contiguous(prevT, p.t, b) ? "L" : "M") + cx.toFixed(1) + "," + y(p[s.key]).toFixed(1);
+      prevT = p.t;
+    }
+    el("path", { d, fill: "none", stroke: s.color, "stroke-width": 2,
+      "stroke-linejoin": "round", "stroke-linecap": "round" }, f.svg);
+  }
+  timeAxis(f, h - 4);
+  crosshair(f, top, bot, (p) => series.map((s) =>
+    `<span class="l">${s.label}:</span> ${p[s.key] == null ? "—" : p[s.key] + " " + s.unit}`).join("<br>"));
+}
+
+function barChart(id, h, key, unit, color) {
+  const f = frame(id, h);
+  const top = 8, bot = h - 24;
+  const pts = data.series.points;
+  if (!pts.length) { $(id).innerHTML = '<div class="empty">No data in this range yet.</div>'; return; }
+  const ymax = niceMax(Math.max(1, ...pts.map((p) => p[key] || 0)));
+  const y = (v) => bot - v / ymax * (bot - top);
+  const grid = el("g", { class: "grid" }, f.svg);
+  for (let i = 0; i <= 2; i++) {
+    const v = ymax * i / 2;
+    el("line", { x1: M.l, x2: f.W - M.r, y1: y(v), y2: y(v) }, grid);
+    const tx = el("text", { x: M.l - 6, y: y(v) + 4, "text-anchor": "end" }, f.svg);
+    tx.textContent = +v.toFixed(1) + (i === 2 ? unit : "");
+  }
+  const b = data.series.bucket_s;
+  for (const p of pts) {
+    if (!p[key]) continue;
+    const x0 = f.x(p.t), w = Math.max(f.x(p.t + b) - x0 - 1, 1.5);
+    el("rect", { x: x0, y: y(p[key]), width: w, height: bot - y(p[key]), fill: color, rx: Math.min(2, w / 2) }, f.svg);
+  }
+  timeAxis(f, h - 4);
+  crosshair(f, top, bot, (p) => `<span class="l">Loss:</span> ${p[key] == null ? "—" : p[key] + unit}`);
+}
+
+function crosshair(f, top, bot, body) {
+  const line = el("line", { y1: top, y2: bot, stroke: "var(--text-3)", "stroke-dasharray": "3 3",
+    visibility: "hidden" }, f.svg);
+  const hit = el("rect", { x: M.l, y: 0, width: f.W - M.l - M.r, height: bot, fill: "transparent" }, f.svg);
+  hit.addEventListener("mousemove", (ev) => {
+    const r = f.svg.getBoundingClientRect();
+    const px = (ev.clientX - r.left) * f.W / r.width;
+    const t = f.from + (px - M.l) / (f.W - M.l - M.r) * (f.to - f.from);
+    const s = pointAt(t);
+    line.setAttribute("x1", px); line.setAttribute("x2", px);
+    line.setAttribute("visibility", "visible");
+    showTip(ev, s ? `<b>${esc(fmtTime(s.t))}</b><br>` + body(s.p)
+      : `<b>${esc(fmtTime(t))}</b><br><span class="l">No data</span>`);
+  });
+  hit.addEventListener("mouseleave", () => { line.setAttribute("visibility", "hidden"); hideTip(); });
+}
+
+function niceMax(v) {
+  if (v <= 0) return 1;
+  const mag = Math.pow(10, Math.floor(Math.log10(v)));
+  for (const m of [1, 2, 2.5, 5, 10]) if (v <= m * mag) return m * mag;
+  return 10 * mag;
+}
+// Gridline count that keeps every tick a round number (50 → 5 × 10, not 4 × 12.5).
+function divisions(max) {
+  const lead = max / Math.pow(10, Math.floor(Math.log10(max)));
+  return lead === 2.5 || lead === 5 ? 5 : 4;
+}
+
+function renderLatency() {
+  lineChart("latency", 200, [
+    { key: "latency_avg", label: "Average", color: "var(--s1)", unit: "ms" },
+    { key: "latency_max", label: "Peak", color: "var(--s2)", unit: "ms" },
+  ], " ms", 20);
+}
+function renderLoss() { barChart("loss", 110, "loss_pct", "%", "var(--s1)"); }
+
+// Sequential single-hue ramp (blue), dark → light = less → more.
+const RAMP = ["#104281", "#184f95", "#1c5cab", "#256abf", "#2a78d6", "#3987e5",
+  "#5598e7", "#6da7ec", "#86b6ef", "#9ec5f4", "#b7d3f6", "#cde2fb"];
+function rampColor(frac) {
+  return RAMP[Math.min(RAMP.length - 1, Math.floor(frac * RAMP.length))];
+}
+
+function renderHeatmap() {
+  const box = $("heatmap");
+  box.innerHTML = "";
+  const down = data.patterns.heatmap_down_s, cov = data.patterns.heatmap_covered_s;
+  const max = Math.max(...down.flat());
+  const W = Math.max(box.clientWidth, 280), L = 34, T = 4, gap = 2;
+  const cw = (W - L) / 24, ch = Math.min(cw * 0.9, 26);
+  const H = T + ch * 7 + 22;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H }, box);
+  const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  for (let d = 0; d < 7; d++) {
+    const ty = el("text", { x: 0, y: T + d * ch + ch / 2 + 4 }, svg);
+    ty.textContent = days[d];
+    for (let h = 0; h < 24; h++) {
+      const v = down[d][h], c = cov[d][h];
+      const fill = c === 0 ? "transparent" : v === 0 ? "var(--rule)" : rampColor(v / max);
+      const r = el("rect", { x: L + h * cw, y: T + d * ch, width: cw - gap, height: ch - gap,
+        rx: 2, fill, stroke: c === 0 ? "var(--rule)" : "none" }, svg);
+      r.addEventListener("mousemove", (ev) => showTip(ev,
+        `<b>${days[d]} ${String(h).padStart(2, "0")}:00–${String(h + 1).padStart(2, "0")}:00</b><br>` +
+        (c === 0 ? '<span class="l">No data</span>' :
+          `<span class="l">ISP downtime:</span> ${fmtDur(v)}<br>` +
+          `<span class="l">Share of monitored time:</span> ${(100 * v / c).toFixed(2)}%`)));
+      r.addEventListener("mouseleave", hideTip);
+    }
+  }
+  for (let h = 0; h < 24; h += 3) {
+    const tx = el("text", { x: L + h * cw, y: H - 4 }, svg);
+    tx.textContent = String(h).padStart(2, "0");
+  }
+  if (max === 0) {
+    const n = document.createElement("div");
+    n.className = "empty"; n.textContent = "No ISP downtime in this range.";
+    box.appendChild(n);
+  }
+}
+
+function renderDaily() {
+  const box = $("daily");
+  box.innerHTML = "";
+  const days = data.patterns.daily;
+  if (!days.length) { box.innerHTML = '<div class="empty">No data in this range yet.</div>'; return; }
+  const W = Math.max(box.clientWidth, 280), H = 200, L = 40, top = 8, bot = H - 24;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H }, box);
+  const vals = days.map((d) => d.down / 60);
+  const ymax = niceMax(Math.max(1, ...vals));
+  const y = (v) => bot - v / ymax * (bot - top);
+  const grid = el("g", { class: "grid" }, svg);
+  const n = divisions(ymax);
+  for (let i = 0; i <= n; i++) {
+    const v = ymax * i / n;
+    el("line", { x1: L, x2: W, y1: y(v), y2: y(v) }, grid);
+    const tx = el("text", { x: L - 6, y: y(v) + 4, "text-anchor": "end" }, svg);
+    tx.textContent = +v.toFixed(1) + (i === n ? "m" : "");
+  }
+  const bw = (W - L) / days.length;
+  const every = Math.ceil(days.length / Math.max(2, Math.floor((W - L) / 64)));
+  days.forEach((d, i) => {
+    const v = vals[i], x0 = L + i * bw;
+    if (v > 0) el("rect", { x: x0 + 1, y: y(v), width: Math.max(bw - 2, 1.5), height: bot - y(v),
+      rx: Math.min(3, bw / 3), fill: "var(--s1)" }, svg);
+    const hit = el("rect", { x: x0, y: top, width: bw, height: bot - top, fill: "transparent" }, svg);
+    const dt = new Date(d.date + "T12:00:00Z");
+    const label = dt.toLocaleDateString(undefined,
+      { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+    const axisLabel = dt.toLocaleDateString(undefined,
+      { day: "numeric", month: "short", timeZone: "UTC" });
+    hit.addEventListener("mousemove", (ev) => showTip(ev, `<b>${esc(label)}</b><br>` +
+      `<span class="l">ISP downtime:</span> ${fmtDur(d.down)}<br>` +
+      `<span class="l">ISP uptime:</span> ${pct(d.uptime_pct, 3)}` +
+      (d.lan_down ? `<br><span class="l">Home network down:</span> ${fmtDur(d.lan_down)}` : "") +
+      (d.covered < 86000 ? `<br><span class="l">Monitored:</span> ${fmtDur(d.covered)}` : "")));
+    hit.addEventListener("mouseleave", hideTip);
+    if (i % every === 0) {
+      const tx = el("text", { x: x0 + bw / 2, y: H - 4, "text-anchor": "middle" }, svg);
+      tx.textContent = axisLabel;
+    }
+  });
+}
+
+// ---------- outage table --------------------------------------------------
+function renderOutages() {
+  const { outages, gaps } = data.outages;
+  const showIsp = $("f-isp").checked, showLan = $("f-lan").checked;
+  const showShort = $("f-short").checked, showGaps = $("f-gaps").checked;
+  const rows = outages.filter((o) => (o.kind === "isp" ? showIsp : showLan) &&
+    (showShort || o.duration_s >= 30)).map((o) => ({ ...o, type: o.kind }));
+  if (showGaps) rows.push(...gaps.map((g) => ({ ...g, type: "gap" })));
+  rows.sort((a, b) => b.start - a.start);
+  if (!rows.length) {
+    $("outages").innerHTML = '<div class="empty">No outages in this range.</div>';
+    return;
+  }
+  const tag = (type) => ({
+    isp: '<span class="tag" style="background:var(--down)">ISP</span>',
+    lan: '<span class="tag" style="background:var(--lan)">HOME NETWORK</span>',
+    gap: '<span class="tag" style="background:var(--text-3)">MONITOR OFF</span>',
+  }[type]);
+  const notes = (o) => {
+    const n = [];
+    if (o.type === "isp") {
+      if (o.hub_down) n.push(`${CFG.modem_label} also stopped answering (reboot / modem fault)`);
+      else if (CFG.modem_configured) n.push(`${CFG.modem_label} answering, no route beyond it`);
+    }
+    if (o.type === "lan") n.push(`${CFG.gateway_label} not answering — not the ISP`);
+    if (o.type === "gap") n.push("Monitor not running — counted as no data");
+    if (o.truncated) n.push("monitor stopped during this outage; end time approximate");
+    if (o.ongoing) n.push("ongoing");
+    return n.join("; ");
+  };
+  $("outages").innerHTML = `<table><thead><tr><th>Type</th><th>Started</th><th>Ended</th>
+    <th style="text-align:right">Duration</th><th>Notes</th></tr></thead><tbody>` +
+    rows.map((o) => `<tr><td>${tag(o.type)}</td><td>${esc(fmtTime(o.start, true))}</td>
+      <td>${o.end ? esc(fmtTime(o.end, true)) : "—"}</td>
+      <td class="num">${esc(fmtDur(o.duration_s))}</td>
+      <td class="muted">${esc(notes(o))}</td></tr>`).join("") + "</tbody></table>";
+}
+
+// ---------- boot ----------------------------------------------------------
+(function init() {
+  const q = new URLSearchParams(location.search);
+  if (q.get("from")) state = { range: null, from: q.get("from"), to: q.get("to") };
+  else if (q.get("range")) state.range = q.get("range");
+  let rt;
+  addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => data && render(), 150); });
+  load();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,35 @@
+services:
+  internet-monitor:
+    image: ghcr.io/sylaratomic/internet-monitor:latest
+    # Or build locally instead of pulling from GHCR:
+    # build: .
+    container_name: internet-monitor
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # Local timezone for charts, heatmaps, and CSV exports (IANA name).
+      - TZ=UTC
+      # Optional: your local router/gateway IP so home-network drops are
+      # tracked separately and never blamed on your ISP.
+      # - GATEWAY_HOST=192.168.1.1
+      # - GATEWAY_LABEL=Router
+      # Optional: your ISP modem/hub IP (e.g. 192.168.100.1 in modem mode)
+      # to record whether the modem itself dropped during an ISP outage.
+      # - MODEM_HOST=192.168.100.1
+      # - MODEM_LABEL=Modem
+      # Optional tuning (defaults shown):
+      # - INTERVAL=10
+      # - TIMEOUT=2.0
+      # - SLOW_MS=150
+    volumes:
+      # SQLite history (~150 MB/year at 10s interval). Persists across updates.
+      - ./data:/app/data
+      # Optional: mount a custom config file to override probe targets.
+      # - ./config.yml:/app/config.yml:ro
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
