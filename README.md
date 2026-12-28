@@ -127,6 +127,25 @@ All data endpoints accept `?range=hour|day|week|month|year|all` or `?from=YYYY-M
 
 > **Important:** Always run uvicorn with a single worker (`--workers 1`, the default). The probe collector runs inside the web process; multiple workers would duplicate probes and fight over SQLite writes.
 
+## Embedding in another FastAPI app
+
+`internet-monitor` is also an installable Python package:
+
+```bash
+pip install "internet-monitor @ https://github.com/SylarAtomic/internet-monitor/archive/refs/tags/v0.2.0.tar.gz"
+```
+
+Mount it into an existing FastAPI app with custom paths, rail markup, or config loader:
+
+```python
+from internet_monitor import build_router, monitor
+
+monitor.set_config_path_fn(your_config_path_fn)  # optional
+app.include_router(build_router(page_path="/internet", api_prefix="/api/internet"))
+```
+
+Start and stop `monitor.collector` in your app's FastAPI lifespan.
+
 ## Development & tests
 
 ```bash
@@ -137,7 +156,7 @@ python -m pytest
 To run locally without Docker:
 
 ```bash
-INTERNET_DB=./data/internet.db uvicorn main:app --app-dir app --host 0.0.0.0 --port 8080
+INTERNET_DB=./data/internet.db uvicorn internet_monitor.app:app --host 0.0.0.0 --port 8080
 ```
 
 ## License

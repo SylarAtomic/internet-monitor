@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-import monitor
+from internet_monitor import monitor
 
 
 # --------------------------------------------------------------------------
