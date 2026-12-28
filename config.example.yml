@@ -18,6 +18,13 @@ timezone: UTC          # IANA timezone (e.g. Europe/London, America/New_York)
 # modem: 192.168.100.1
 # modem_label: Modem
 
+# Optional daily speed test via Cloudflare (opt-in, off by default).
+# Runs at the configured local time(s) in `timezone`. Regular probes pause
+# briefly during the ~10-15s test so upload saturation doesn't skew latency.
+# speedtest:
+#   enabled: true
+#   time: "06:00"       # or a list: ["06:00", "20:00"]
+
 # Public targets probed on every tick.
 # TLS targets verify the remote certificate for `tls_name` (so a captive portal
 # or offline modem intercepting traffic fails). DNS targets verify a public

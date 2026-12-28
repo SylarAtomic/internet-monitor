@@ -69,6 +69,9 @@
     border-radius: 8px; padding: .9rem 1.1rem 1rem; margin-bottom: 1rem; }
   .card h2 { font-size: 14px; font-weight: 600; letter-spacing: -0.01em;
     color: var(--text); margin: 0 0 .2rem; }
+  .card-head { display: flex; align-items: flex-start; gap: .75rem; flex-wrap: wrap; }
+  .card-head .spacer { flex: 1; }
+  .btn:disabled { opacity: .55; cursor: default; }
   .card .desc { color: var(--text-3); font-size: .75rem; margin-bottom: .6rem; }
   .row2 { display: grid; gap: 1rem; grid-template-columns: 1fr 1fr; }
   @media (max-width: 1000px) { .row2 { grid-template-columns: 1fr; } }
@@ -172,6 +175,22 @@
   <div id="loss"></div>
 </div>
 
+<div class="card">
+  <div class="card-head">
+    <div>
+      <h2>Speed test</h2>
+      <div class="desc" id="speed-desc">Download and upload throughput via Cloudflare.</div>
+    </div>
+    <span class="spacer"></span>
+    <button class="btn" id="run-speed" type="button">Run now</button>
+  </div>
+  <div id="speed"></div>
+  <div class="legend" id="speed-legend" hidden>
+    <span><i class="sw line" style="background:var(--s1)"></i>Download (Mbps)</span>
+    <span><i class="sw line" style="background:var(--up)"></i>Upload (Mbps)</span>
+  </div>
+</div>
+
 <div class="row2">
   <div class="card">
     <h2>When does it drop?</h2>
@@ -219,10 +238,13 @@ let CFG = {
   gateway_label: "Gateway",
   modem_configured: false,
   modem_label: "Modem",
+  speedtest_enabled: false,
+  speedtest_times: ["06:00"],
 };
 let state = { range: "day", from: null, to: null };
 let data = null;
 let timer = null;
+let speedMsg = "";
 
 // ---------- formatting ----------------------------------------------------
 function fmtDur(s) {
@@ -294,6 +316,29 @@ $("custom").addEventListener("submit", (e) => {
 });
 for (const id of ["f-isp", "f-lan", "f-short", "f-gaps"])
   $(id).addEventListener("change", () => data && renderOutages());
+$("run-speed").addEventListener("click", async () => {
+  const btn = $("run-speed");
+  btn.disabled = true;
+  speedMsg = "";
+  try {
+    const r = await fetch("/api/speedtest/run", { method: "POST" });
+    const body = await r.json().catch(() => ({}));
+    if (r.ok) {
+      speedMsg = "Running speed test…";
+      load();
+      return;
+    }
+    if (r.status === 429 && body.retry_after_s)
+      speedMsg = `Wait ${fmtDur(body.retry_after_s)} before running another manual test.`;
+    else if (r.status === 409)
+      speedMsg = "A speed test is already running.";
+    else
+      speedMsg = `Could not start speed test (HTTP ${r.status}).`;
+  } catch (err) {
+    speedMsg = "Could not start speed test: " + err.message;
+  }
+  if (data) renderSpeed();
+});
 
 // ---------- load ----------------------------------------------------------
 async function getJSON(path) {
@@ -309,21 +354,26 @@ async function load() {
   // newer range's charts when it lands late.
   const seq = ++loadSeq;
   try {
-    const [summary, series, patterns, outages] = await Promise.all([
+    const [summary, series, patterns, outages, speedtests] = await Promise.all([
       getJSON("/api/summary"), getJSON("/api/series"),
-      getJSON("/api/patterns"), getJSON("/api/outages")]);
+      getJSON("/api/patterns"), getJSON("/api/outages"),
+      getJSON("/api/speedtests")]);
     if (seq !== loadSeq) return;
     TZ = summary.timezone || TZ;
     if (summary.config) CFG = { ...CFG, ...summary.config };
-    data = { summary, series, patterns, outages };
+    if (!speedtests.running && speedMsg === "Running speed test…") speedMsg = "";
+    data = { summary, series, patterns, outages, speedtests };
     render();
   } catch (err) {
     if (seq !== loadSeq) return;
     $("banner").innerHTML = '<span class="dot" style="background:var(--down)"></span>' +
       '<span>Could not load data: ' + esc(err.message) + "</span>";
   }
-  // Presets roll forward with the clock; a fixed date range doesn't need to.
-  if (!state.from) {
+  // Poll faster while a speed test is actively running so the result appears promptly.
+  if (data && data.speedtests && data.speedtests.running) {
+    timer = setTimeout(load, 2000);
+    $("refresh-note").textContent = "Speed test running…";
+  } else if (!state.from) {
     timer = setTimeout(load, 15000);
     $("refresh-note").textContent = "Refreshes every 15s";
   } else {
@@ -334,7 +384,7 @@ async function load() {
 function render() {
   renderFooter();
   renderBanner(); renderTiles(); renderTimeline(); renderLatency(); renderLoss();
-  renderHeatmap(); renderDaily(); renderOutages();
+  renderSpeed(); renderHeatmap(); renderDaily(); renderOutages();
 }
 
 function renderFooter() {
@@ -388,6 +438,22 @@ function renderTiles() {
     ["Data coverage", pct(s.coverage_pct, 1),
       s.seconds.no_data > 60 ? fmtDur(s.seconds.no_data) + " monitor off" : "monitor ran throughout"],
   ];
+  const sp = data.speedtests;
+  if (sp && (sp.enabled || sp.latest)) {
+    const l = sp.latest;
+    if (l && l.ok && l.download_mbps != null) {
+      const ago = fmtDur(Math.max(0, Date.now() / 1000 - l.ts));
+      tiles.push([
+        "Last speed",
+        `↓ ${Math.round(l.download_mbps)} / ↑ ${Math.round(l.upload_mbps)}`,
+        `Mbps · ${ago} ago`,
+      ]);
+    } else if (l && !l.ok) {
+      tiles.push(["Last speed", "Failed", l.error || "last test failed"]);
+    } else {
+      tiles.push(["Last speed", "—", `scheduled ${(sp.times || []).join(", ")}`]);
+    }
+  }
   $("tiles").innerHTML = tiles.map(([k, v, n]) =>
     `<div class="tile"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div>` +
     `<div class="n">${esc(n)}</div></div>`).join("");
@@ -567,6 +633,109 @@ function renderLatency() {
   ], " ms", 20);
 }
 function renderLoss() { barChart("loss", 110, "loss_pct", "%", "var(--s1)"); }
+
+function renderSpeed() {
+  const sp = data.speedtests;
+  const btn = $("run-speed");
+  const desc = $("speed-desc");
+  const leg = $("speed-legend");
+  const box = $("speed");
+  if (!sp) return;
+
+  if (sp.enabled) {
+    desc.textContent = `Scheduled daily at ${(sp.times || []).join(", ")} (${TZ}) via Cloudflare.`;
+  } else {
+    desc.textContent = "Daily speed test is off (set SPEEDTEST_ENABLED=true to schedule). You can still run one manually.";
+  }
+
+  if (sp.running) {
+    btn.disabled = true;
+    btn.textContent = "Running…";
+  } else if (sp.cooldown_remaining_s > 0) {
+    btn.disabled = true;
+    btn.textContent = `Wait ${fmtDur(sp.cooldown_remaining_s)}`;
+  } else {
+    btn.disabled = false;
+    btn.textContent = "Run now";
+  }
+
+  const okPts = (sp.results || []).filter((r) => r.ok && r.download_mbps != null);
+  const noteHtml = speedMsg ? `<div class="muted" style="font-size:.78rem;margin-bottom:.4rem">${esc(speedMsg)}</div>` : "";
+  if (!okPts.length) {
+    leg.hidden = true;
+    let empty = "No speed tests recorded in this range yet.";
+    if (sp.latest && !sp.latest.ok) {
+      empty = `Last speed test (${fmtTime(sp.latest.ts)}) failed: ${sp.latest.error || "unknown error"}.`;
+    } else if (sp.latest && sp.latest.ok) {
+      empty = `No tests in this range. Latest (${fmtTime(sp.latest.ts)}): ↓ ${sp.latest.download_mbps} / ↑ ${sp.latest.upload_mbps} Mbps.`;
+    }
+    box.innerHTML = noteHtml + `<div class="empty">${esc(empty)}</div>`;
+    return;
+  }
+
+  leg.hidden = false;
+  const h = 180, top = 8, bot = h - 24;
+  box.innerHTML = noteHtml;
+  const chartWrap = document.createElement("div");
+  box.appendChild(chartWrap);
+  const W = Math.max(box.clientWidth, 280);
+  const svg = el("svg", { viewBox: `0 0 ${W} ${h}`, height: h, role: "img" }, chartWrap);
+  const { from, to } = sp;
+  const x = (t) => M.l + (t - from) / Math.max(to - from, 1) * (W - M.l - M.r);
+  const ymax = niceMax(Math.max(10, ...okPts.flatMap((p) => [p.download_mbps || 0, p.upload_mbps || 0])));
+  const y = (v) => bot - v / ymax * (bot - top);
+
+  const grid = el("g", { class: "grid" }, svg);
+  const n = divisions(ymax);
+  for (let i = 0; i <= n; i++) {
+    const v = ymax * i / n;
+    el("line", { x1: M.l, x2: W - M.r, y1: y(v), y2: y(v) }, grid);
+    const tx = el("text", { x: M.l - 6, y: y(v) + 4, "text-anchor": "end" }, svg);
+    tx.textContent = +v.toFixed(0) + (i === n ? " Mbps" : "");
+  }
+
+  const lines = [
+    { key: "download_mbps", color: "var(--s1)" },
+    { key: "upload_mbps", color: "var(--up)" },
+  ];
+  for (const s of lines) {
+    if (okPts.length > 1) {
+      const d = okPts.map((p, i) =>
+        (i === 0 ? "M" : "L") + x(p.ts).toFixed(1) + "," + y(p[s.key] || 0).toFixed(1)
+      ).join("");
+      el("path", { d, fill: "none", stroke: s.color, "stroke-width": 2,
+        "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+    }
+    for (const p of okPts) {
+      const c = el("circle", { cx: x(p.ts), cy: y(p[s.key] || 0), r: 3.5, fill: s.color }, svg);
+      c.addEventListener("mousemove", (ev) => showTip(ev, speedTip(p)));
+      c.addEventListener("mouseleave", hideTip);
+    }
+  }
+  timeAxis({ svg, W, x, from, to }, h - 4);
+
+  // Invisible hover bands per point so hovering anywhere vertically shows the nearest test.
+  for (let i = 0; i < okPts.length; i++) {
+    const p = okPts[i];
+    const cx = x(p.ts);
+    const left = i === 0 ? M.l : (x(okPts[i - 1].ts) + cx) / 2;
+    const right = i === okPts.length - 1 ? W - M.r : (cx + x(okPts[i + 1].ts)) / 2;
+    const hit = el("rect", { x: left, y: top, width: Math.max(right - left, 8),
+      height: bot - top, fill: "transparent" }, svg);
+    hit.addEventListener("mousemove", (ev) => showTip(ev, speedTip(p)));
+    hit.addEventListener("mouseleave", hideTip);
+  }
+}
+
+function speedTip(p) {
+  let h = `<b>${esc(fmtTime(p.ts))}</b><br>`;
+  h += `<span class="l">Download:</span> ${p.download_mbps} Mbps<br>`;
+  h += `<span class="l">Upload:</span> ${p.upload_mbps} Mbps`;
+  if (p.latency_ms != null) h += `<br><span class="l">Latency:</span> ${p.latency_ms} ms`;
+  if (p.server) h += `<br><span class="l">Server:</span> ${esc(p.server)}`;
+  h += `<br><span class="l">Trigger:</span> ${esc(p.trigger || "scheduled")}`;
+  return h;
+}
 
 // Sequential single-hue ramp (blue), dark → light = less → more.
 const RAMP = ["#104281", "#184f95", "#1c5cab", "#256abf", "#2a78d6", "#3987e5",

@@ -11,6 +11,7 @@ A lightweight, self-hosted internet connection monitor that runs in Docker, prob
 - **Honest downtime accounting** — periods when the container or host was off are recorded as **no data**, never counted as up or down.
 - **Offline-first UI** — single page with inline SVG charts and a self-hosted font (zero CDN dependencies), because you open this page *when the internet is down*.
 - **Long-term SQLite storage** — keeps every sample plus per-minute rollups, outages, and monitor gaps in a single file (~150 MB/year at 10s intervals) so a year of history charts as fast as an hour.
+- **Optional daily speed test** — opt-in (off by default) multi-stream Cloudflare speed test at a configurable off-peak time (e.g. `06:00` local time), plus a rate-limited **Run now** button. Pauses regular probes briefly during the test so upload bufferbloat never causes false degraded ticks.
 - **CSV export & JSON API** — export outages in local time for ISP support tickets, or query `/api/*` from scripts.
 
 ## Quick start (Docker Compose)
@@ -78,6 +79,8 @@ Everything works out of the box with zero configuration. To customise it, set en
 | `INTERVAL` | `10` | Seconds between probes (minimum `5`). |
 | `TIMEOUT` | `2.0` | Probe timeout in seconds (automatically capped to fit inside `INTERVAL` with confirmation retry). |
 | `SLOW_MS` | `150` | Median TCP connect latency (ms) above which a tick is marked **degraded**. |
+| `SPEEDTEST_ENABLED` | `false` | Opt-in scheduled speed test via Cloudflare (`speed.cloudflare.com`). Off by default so metered connections aren't surprised. |
+| `SPEEDTEST_TIME` | `06:00` | Local `HH:MM` run time in `TZ` (or comma-separated list, e.g. `06:00,20:00`). |
 | `ENABLED` | `true` | Set to `false` to pause probing while keeping historical data viewable. |
 | `INTERNET_DB` | `/app/data/internet.db` | Path to the SQLite database file inside the container. |
 | `CONFIG_PATH` | `/app/config.yml` | Path to an optional YAML config file. |
@@ -119,6 +122,8 @@ All data endpoints accept `?range=hour|day|week|month|year|all` or `?from=YYYY-M
 - `GET /api/patterns` — 7×24 local hour-of-day/weekday downtime heatmap and daily uptime
 - `GET /api/outages` — outage log and monitor-off gaps
 - `GET /api/outages.csv` — outage log as CSV in local time
+- `GET /api/speedtests` — speed test history, latest result, and scheduler state
+- `POST /api/speedtest/run` — trigger an on-demand speed test (5-minute cooldown)
 
 > **Important:** Always run uvicorn with a single worker (`--workers 1`, the default). The probe collector runs inside the web process; multiple workers would duplicate probes and fight over SQLite writes.
 

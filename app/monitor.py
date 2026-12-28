@@ -71,10 +71,13 @@ from zoneinfo import ZoneInfo
 import certifi
 import yaml
 
+import speedtest
+
 log = logging.getLogger("internet-monitor")
 
 DB_PATH = Path(os.getenv("INTERNET_DB", "/app/data/internet.db"))
 DEFAULT_CONFIG_PATH = "/app/config.yml"
+SPEEDTEST_COOLDOWN_S = 300
 
 DEFAULT_TARGETS = [
     {"name": "Cloudflare", "host": "1.1.1.1", "port": 443, "tls_name": "one.one.one.one"},
@@ -95,6 +98,8 @@ DEFAULTS = {
     "hub": None,
     "modem_label": "Modem",
     "targets": DEFAULT_TARGETS,
+    "speedtest_enabled": False,
+    "speedtest_times": ["06:00"],
 }
 
 STATES = ("up", "degraded", "down", "lan_down")
@@ -113,6 +118,8 @@ _ENV_KEYS = (
     "MODEM_LABEL",
     "HUB_HOST",
     "HUB_LABEL",
+    "SPEEDTEST_ENABLED",
+    "SPEEDTEST_TIME",
 )
 
 
@@ -160,6 +167,32 @@ def _env_str(*names: str) -> str | None:
     return None
 
 
+def _parse_times(raw) -> list[str]:
+    """Parse one or more HH:MM local run times (string or list)."""
+    if isinstance(raw, str):
+        items = [p.strip() for p in raw.split(",") if p.strip()]
+    elif isinstance(raw, (list, tuple)):
+        items = [str(p).strip() for p in raw if str(p).strip()]
+    else:
+        items = []
+    out: list[str] = []
+    for item in items:
+        parts = item.split(":")
+        if len(parts) != 2:
+            log.warning("speedtest_time entry %r is not HH:MM; ignoring", item)
+            continue
+        try:
+            h, m = int(parts[0]), int(parts[1])
+        except ValueError:
+            log.warning("speedtest_time entry %r is not HH:MM; ignoring", item)
+            continue
+        if 0 <= h <= 23 and 0 <= m <= 59:
+            out.append(f"{h:02d}:{m:02d}")
+        else:
+            log.warning("speedtest_time entry %r is out of range; ignoring", item)
+    return sorted(set(out)) if out else list(DEFAULTS["speedtest_times"])
+
+
 def _apply_yaml_block(cfg: dict, block: dict):
     # Accept both `modem` (preferred) and `hub` (legacy / Bot-Dashboard alias).
     for k, v in block.items():
@@ -169,6 +202,15 @@ def _apply_yaml_block(cfg: dict, block: dict):
             cfg["hub"] = str(v).strip() or None
         elif k == "hub_label":
             cfg["modem_label"] = str(v).strip() or DEFAULTS["modem_label"]
+        elif k == "speedtest_time":
+            cfg["speedtest_times"] = v
+        elif k == "speedtest" and isinstance(v, dict):
+            if v.get("enabled") is not None:
+                cfg["speedtest_enabled"] = v["enabled"]
+            if v.get("times") is not None:
+                cfg["speedtest_times"] = v["times"]
+            elif v.get("time") is not None:
+                cfg["speedtest_times"] = v["time"]
         else:
             cfg[k] = v
     if block.get("modem") is not None:
@@ -226,8 +268,14 @@ def load_settings() -> dict:
         cfg["hub"] = v
     if (v := _env_str("MODEM_LABEL", "HUB_LABEL")) is not None:
         cfg["modem_label"] = v
+    if (v := _env_str("SPEEDTEST_ENABLED")) is not None:
+        cfg["speedtest_enabled"] = _parse_bool(v, False)
+    if (v := _env_str("SPEEDTEST_TIME")) is not None:
+        cfg["speedtest_times"] = v
 
     cfg["enabled"] = _parse_bool(cfg["enabled"], True)
+    cfg["speedtest_enabled"] = _parse_bool(cfg["speedtest_enabled"], False)
+    cfg["speedtest_times"] = _parse_times(cfg["speedtest_times"])
     cfg["interval"] = max(5, _number(cfg, "interval", int))
     # A confirmed-down tick takes two rounds plus a 1s pause; it must finish
     # well inside the interval or ticks get skipped and downtime under-counted.
@@ -510,6 +558,17 @@ CREATE TABLE IF NOT EXISTS monitor_gaps (
     end_ts REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS gaps_start ON monitor_gaps(start_ts);
+CREATE TABLE IF NOT EXISTS speedtests (
+    ts REAL PRIMARY KEY,
+    download_mbps REAL,
+    upload_mbps REAL,
+    latency_ms REAL,
+    server TEXT,
+    trigger TEXT NOT NULL DEFAULT 'scheduled',
+    ok INTEGER NOT NULL DEFAULT 1,
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS speedtests_ts ON speedtests(ts);
 """
 
 
@@ -572,10 +631,10 @@ class Store:
                 (r["last_seen_ts"] + self.last_interval, r["id"]))
         self.db.commit()
 
-    def record(self, s: dict, interval: int):
+    def record(self, s: dict, interval: int, *, suppress_gap: bool = False):
         ts = s["ts"]
         db = self.db
-        if self.last_ts is not None:
+        if self.last_ts is not None and not suppress_gap:
             # Judge against the longer of the old and new interval, so
             # changing it in config isn't mistaken for an outage of the
             # monitor.
@@ -640,6 +699,30 @@ class Store:
                 "INSERT INTO outages (kind, start_ts, last_seen_ts, hub_down) "
                 "VALUES (?, ?, ?, ?)", (kind, ts, ts, hub_down))
 
+    def record_speedtest(self, r: dict):
+        self.db.execute(
+            """INSERT OR REPLACE INTO speedtests
+               (ts, download_mbps, upload_mbps, latency_ms, server, trigger, ok, error)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                r["ts"],
+                r["download_mbps"],
+                r["upload_mbps"],
+                r["latency_ms"],
+                r["server"],
+                r.get("trigger", "scheduled"),
+                1 if r.get("ok") else 0,
+                r.get("error"),
+            ),
+        )
+        self.db.commit()
+
+    def recent_scheduled_speedtest_ts(self) -> float | None:
+        row = self.db.execute(
+            "SELECT MAX(ts) FROM speedtests WHERE trigger = 'scheduled'"
+        ).fetchone()
+        return row[0] if row else None
+
 
 def _json(v) -> str:
     return json.dumps(v, separators=(",", ":"))
@@ -653,8 +736,15 @@ class Collector:
     def __init__(self):
         self.latest: dict | None = None
         self.task: asyncio.Task | None = None
+        self.speedtest_running: bool = False
+        self._wake: asyncio.Event | None = None
+        self._manual_requested: bool = False
+        self._last_manual_ts: float = 0.0
+        self._ran_slots: set[tuple[str, str]] = set()
+        self._pending_suppress_gap: bool = False
 
     def start(self):
+        self._wake = asyncio.Event()
         self.task = asyncio.create_task(self._run(), name="internet-collector")
 
     async def stop(self):
@@ -664,11 +754,66 @@ class Collector:
                 await self.task
             except asyncio.CancelledError:
                 pass
+        self._wake = None
+
+    def cooldown_remaining(self, now: float | None = None) -> int:
+        if self._last_manual_ts <= 0:
+            return 0
+        now = time.time() if now is None else now
+        rem = SPEEDTEST_COOLDOWN_S - (now - self._last_manual_ts)
+        return max(0, int(rem + 0.999))
+
+    def trigger_speedtest(self) -> tuple[str, int]:
+        """Request an immediate manual speed test.
+
+        Returns `(status, retry_after_s)` where status is one of
+        `"started"`, `"running"`, or `"cooldown"`.
+        """
+        if self.speedtest_running or self._manual_requested:
+            return "running", 0
+        rem = self.cooldown_remaining()
+        if rem > 0:
+            return "cooldown", rem
+        self._manual_requested = True
+        self._last_manual_ts = time.time()
+        if self._wake is not None:
+            self._wake.set()
+        return "started", 0
+
+    def _due_schedule_slot(self, cfg: dict, now: float) -> tuple[str, str] | None:
+        if not cfg["speedtest_enabled"]:
+            return None
+        local = datetime.fromtimestamp(now, cfg["zone"])
+        day = local.date().isoformat()
+        hhmm = local.strftime("%H:%M")
+        # Keep only today's slots in memory.
+        if self._ran_slots:
+            self._ran_slots = {s for s in self._ran_slots if s[0] == day}
+        slot = (day, hhmm)
+        if hhmm in cfg["speedtest_times"] and slot not in self._ran_slots:
+            return slot
+        return None
+
+    async def _run_speedtest(self, store: Store, trigger: str):
+        self.speedtest_running = True
+        try:
+            result = await asyncio.to_thread(speedtest.run_speedtest, trigger=trigger)
+            await asyncio.to_thread(store.record_speedtest, result)
+            if not result["ok"]:
+                log.warning("speed test (%s) failed: %s", trigger, result["error"])
+        finally:
+            self.speedtest_running = False
+            # Pausing regular probes during a speed test should never show up
+            # as a "monitor off" gap on the next tick.
+            self._pending_suppress_gap = True
 
     async def _run(self):
         # Everything inside the loop is guarded: if this task dies, the
         # monitor silently stops and a real outage gets recorded as "no data".
+        if self._wake is None:
+            self._wake = asyncio.Event()
         store: Store | None = None
+        seeded = False
         interval = DEFAULTS["interval"]
         last_slot = 0
         try:
@@ -676,23 +821,59 @@ class Collector:
                 try:
                     cfg = load_settings()
                     interval = cfg["interval"]
+                    if self._manual_requested:
+                        self._manual_requested = False
+                        self._wake.clear()
+                        if store is None:
+                            store = await asyncio.to_thread(Store)
+                        await self._run_speedtest(store, "manual")
+                        # Reset slot anchor so we don't fire back-to-back probes.
+                        last_slot = int(time.time()) // interval * interval
+                        continue
+
                     # Ticks run on wall-clock multiples of the interval, and
                     # each sample is stamped with the slot it was scheduled
-                    # for, not the moment the timer fired. Timers and the wall
-                    # clock drift apart by milliseconds, so stamping "now" put
-                    # some samples just before the mark and some just after,
-                    # which left two in one 10s bucket and none in the next.
+                    # for, not the moment the timer fired.
                     slot = max((int(time.time()) // interval + 1) * interval,
                                last_slot + interval)
                     last_slot = slot
-                    await asyncio.sleep(max(slot - time.time(), 0))
-                    if not cfg["enabled"]:
-                        continue
-                    if store is None:
+                    wait = max(slot - time.time(), 0)
+                    if wait > 0:
+                        self._wake.clear()
+                        try:
+                            await asyncio.wait_for(self._wake.wait(), timeout=wait)
+                            if self._manual_requested:
+                                continue
+                        except asyncio.TimeoutError:
+                            pass
+
+                    if store is None and (cfg["enabled"] or cfg["speedtest_enabled"]):
                         store = await asyncio.to_thread(Store)
-                    sample = await probe_once(cfg, ts=slot)
-                    await asyncio.to_thread(store.record, sample, interval)
-                    self.latest = sample
+                    if store is not None and not seeded:
+                        seeded = True
+                        prev_ts = await asyncio.to_thread(store.recent_scheduled_speedtest_ts)
+                        if prev_ts is not None and time.time() - prev_ts < 120:
+                            prev_local = datetime.fromtimestamp(prev_ts, cfg["zone"])
+                            self._ran_slots.add(
+                                (prev_local.date().isoformat(), prev_local.strftime("%H:%M"))
+                            )
+
+                    if cfg["enabled"] and store is not None:
+                        sample = await probe_once(cfg, ts=slot)
+                        suppress = self._pending_suppress_gap
+                        self._pending_suppress_gap = False
+                        await asyncio.to_thread(
+                            store.record, sample, interval, suppress_gap=suppress
+                        )
+                        self.latest = sample
+
+                    sched = self._due_schedule_slot(cfg, time.time())
+                    if sched is not None and store is not None:
+                        self._ran_slots.add(sched)
+                        # Don't run a speed test while the line is known offline.
+                        if self.latest is None or self.latest["state"] not in ("down", "lan_down"):
+                            await self._run_speedtest(store, "scheduled")
+                            last_slot = int(time.time()) // interval * interval
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -789,6 +970,8 @@ def summary(frm: float, to: float) -> dict:
             "gateway_label": cfg["gateway_label"],
             "modem_configured": bool(cfg.get("hub")),
             "modem_label": cfg["modem_label"],
+            "speedtest_enabled": cfg["speedtest_enabled"],
+            "speedtest_times": cfg["speedtest_times"],
         },
         "current": current,
         "seconds": {"up": up, "degraded": deg, "down": down, "lan_down": lan,
@@ -950,3 +1133,39 @@ def patterns(frm: float, to: float) -> dict:
                       if isp_time else None})
     return {"from": frm, "to": to, "heatmap_down_s": down,
             "heatmap_covered_s": covered, "daily": daily}
+
+
+def _speedtest_row(r: sqlite3.Row) -> dict:
+    return {
+        "ts": r["ts"],
+        "download_mbps": r["download_mbps"],
+        "upload_mbps": r["upload_mbps"],
+        "latency_ms": r["latency_ms"],
+        "server": r["server"],
+        "trigger": r["trigger"],
+        "ok": bool(r["ok"]),
+        "error": r["error"],
+    }
+
+
+def speedtests(frm: float, to: float) -> dict:
+    """Speed test history in range plus latest result and scheduler state."""
+    cfg = load_settings()
+    with reader() as db:
+        rows = db.execute(
+            "SELECT * FROM speedtests WHERE ts >= ? AND ts < ? ORDER BY ts ASC",
+            (frm, to),
+        ).fetchall()
+        latest_row = db.execute(
+            "SELECT * FROM speedtests ORDER BY ts DESC LIMIT 1"
+        ).fetchone()
+    return {
+        "from": frm,
+        "to": to,
+        "running": collector.speedtest_running or collector._manual_requested,
+        "enabled": cfg["speedtest_enabled"],
+        "times": cfg["speedtest_times"],
+        "cooldown_remaining_s": collector.cooldown_remaining(),
+        "latest": _speedtest_row(latest_row) if latest_row else None,
+        "results": [_speedtest_row(r) for r in rows],
+    }
