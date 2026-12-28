@@ -18,6 +18,10 @@ services:
       # to record whether the modem itself dropped during an ISP outage.
       # - MODEM_HOST=192.168.100.1
       # - MODEM_LABEL=Modem
+      # Optional: daily speed test via Cloudflare (opt-in, off by default).
+      # Accepts one HH:MM time or a comma-separated list in TZ (e.g. 06:00,20:00).
+      # - SPEEDTEST_ENABLED=true
+      # - SPEEDTEST_TIME=06:00
       # Optional tuning (defaults shown):
       # - INTERVAL=10
       # - TIMEOUT=2.0

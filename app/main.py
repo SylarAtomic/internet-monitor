@@ -8,6 +8,8 @@ Standalone internet connection monitor web app.
     GET /api/patterns      Hour-of-day x weekday heatmap and daily uptime
     GET /api/outages       Outage log and monitor-off gaps
     GET /api/outages.csv   Outage log exported as CSV in local time
+    GET /api/speedtests    Scheduled/manual speed test history and status
+    POST /api/speedtest/run Trigger an on-demand speed test (rate-limited)
 """
 
 from __future__ import annotations
@@ -102,6 +104,23 @@ app.get("/api/patterns")(_range_endpoint(monitor.patterns))
 app.get("/api/outages")(_range_endpoint(
     lambda f, t: {"outages": monitor.outages(f, t), "gaps": monitor.gaps(f, t)}
 ))
+app.get("/api/speedtests")(_range_endpoint(monitor.speedtests))
+
+
+@app.post("/api/speedtest/run")
+async def run_speedtest_now() -> JSONResponse:
+    status, retry_after = monitor.collector.trigger_speedtest()
+    if status == "running":
+        return JSONResponse(
+            {"started": False, "reason": "already_running"}, status_code=409
+        )
+    if status == "cooldown":
+        return JSONResponse(
+            {"started": False, "reason": "cooldown", "retry_after_s": retry_after},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+    return JSONResponse({"started": True}, status_code=202)
 
 
 @app.get("/api/outages.csv")

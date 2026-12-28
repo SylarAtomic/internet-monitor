@@ -55,11 +55,18 @@ def test_api_endpoints_empty_db(monkeypatch):
         "gateway_label": "Router",
         "modem_configured": False,
         "modem_label": "Modem",
+        "speedtest_enabled": False,
+        "speedtest_times": ["06:00"],
     }
 
     assert client.get("/api/series?range=hour").json()["points"] == []
     assert client.get("/api/patterns?range=week").json()["daily"] == []
     assert client.get("/api/outages?range=day").json() == {"outages": [], "gaps": []}
+    sp = client.get("/api/speedtests?range=day").json()
+    assert sp["enabled"] is False
+    assert sp["times"] == ["06:00"]
+    assert sp["results"] == []
+    assert sp["latest"] is None
     assert client.get("/api/summary?from=bad-date").status_code == 400
 
 
@@ -100,3 +107,22 @@ def test_outages_csv_respects_modem_config_and_timezone(monkeypatch):
     resp2 = client.get("/api/outages.csv?from=2026-07-10&to=2026-07-10")
     rows2 = list(csv.reader(io.StringIO(resp2.text)))
     assert rows2[1][4] == "no"
+
+
+def test_speedtest_run_endpoint_status_codes():
+    client = TestClient(main.app)
+
+    r1 = client.post("/api/speedtest/run")
+    assert r1.status_code == 202
+    assert r1.json() == {"started": True}
+
+    # Already queued/running -> 409
+    r2 = client.post("/api/speedtest/run")
+    assert r2.status_code == 409
+
+    # Once finished, immediate re-trigger hits 429 cooldown with Retry-After.
+    monitor.collector._manual_requested = False
+    r3 = client.post("/api/speedtest/run")
+    assert r3.status_code == 429
+    assert int(r3.headers["retry-after"]) > 0
+    assert r3.json()["reason"] == "cooldown"
