@@ -3,6 +3,9 @@
 .pytest_cache
 __pycache__
 *.pyc
+*.egg-info
+build/
+dist/
 data/
 tests/
 config.yml

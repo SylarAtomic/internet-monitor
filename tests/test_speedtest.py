@@ -2,8 +2,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-import monitor
-import speedtest
+from internet_monitor import monitor, speedtest
 
 
 def test_speedtest_config_defaults_and_overrides(tmp_path, monkeypatch):

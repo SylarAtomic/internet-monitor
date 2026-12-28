@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "internet-monitor"
+version = "0.2.0"
+description = "Lightweight self-hosted internet connection monitor with 3-layer outage diagnosis, daily speed tests, and SQLite history"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "certifi>=2024.8.30",
+    "PyYAML>=6.0",
+    "tzdata>=2024.1",
+]
+
+[tool.setuptools.packages.find]
+include = ["internet_monitor*"]
+
+[tool.setuptools.package-data]
+internet_monitor = ["index.html", "static/*", "static/fonts/*"]

@@ -66,12 +66,13 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Callable
 from zoneinfo import ZoneInfo
 
 import certifi
 import yaml
 
-import speedtest
+from . import speedtest
 
 log = logging.getLogger("internet-monitor")
 
@@ -130,13 +131,27 @@ _ENV_KEYS = (
 _settings_cache: tuple[object, dict] | None = None
 
 
-def _config_path() -> Path | None:
+def _default_config_path() -> Path | None:
     raw = os.getenv("CONFIG_PATH", "").strip()
     if raw:
         p = Path(raw)
         return p if p.is_file() else None
     p = Path(DEFAULT_CONFIG_PATH)
     return p if p.is_file() else None
+
+
+_config_path_fn: Callable[[], Path | None] = _default_config_path
+
+
+def set_config_path_fn(fn: Callable[[], Path | None] | None):
+    """Override how the config file is located (used when embedded in a host app)."""
+    global _config_path_fn, _settings_cache
+    _config_path_fn = fn or _default_config_path
+    _settings_cache = None
+
+
+def _config_path() -> Path | None:
+    return _config_path_fn()
 
 
 def _number(cfg: dict, key: str, cast):
